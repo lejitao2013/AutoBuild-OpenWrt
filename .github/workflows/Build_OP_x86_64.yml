@@ -81,6 +81,114 @@ jobs:
       run: |
         [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
         chmod +x ./customize.sh && ./customize.sh
+        # vim-fuller 打包阶段取不到 ipkg-install/usr/share/vim/vim82，必然失败；路由用不上 vim，直接关闭
+        sed -i '/^CONFIG_PACKAGE_vim/d' openwrt/.config || true
+        # 兜底：万一 vim 被别的包依赖回来，让打包用通配路径取 vim 运行文件
+        sed -i 's#ipkg-install/usr/share/vim/vim82#ipkg-install/usr/share/vim/vim*#' openwrt/feeds/packages/utils/vim/Makefile || true
+        cd openwrt && make defconfig
+    - name: Download package
+      working-directory: ./openwrt
+      run: |
+        make download -j$(nproc) V=s || true
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+    - name: Compile the OpenWrt
+      id: compile
+      working-directory: ./openwrt
+      run: |
+        echo -e "$(nproc) thread build."
+        # 先串行编译 host 工具链：避免 host cmake 刚装好、dwarves 就并发调用导致 CMAKE_ROOT 找不到
+        make -j1 tools/compile V=s
+        make -j$(nproc) V=s
+        echo "status=success" >> ${GITHUB_OUTPUT}
+    - name : Upload artifact
+      uses: actions/upload-artifact@master
+      with:
+        name: OpenWrt
+        path: openwrt/bin
+name: Build_x86_64
+# Add a button to trigger the workflow
+on:
+  release:
+    types: [published]
+  push:
+    branches:
+      - master
+  schedule:
+    - cron: 0 0 * * 5
+  watch:
+    types: [started]
+  repository_dispatch:
+  workflow_dispatch:
+env:
+  UPLOAD_BIN_DIR: true
+  UPLOAD_FIRMWARE: true
+  UPLOAD_RELEASE: true
+  CURL_OPTIONS: "--connect-timeout 20 --retry 3 --speed-limit 1024 --speed-time 60"
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+    - name: Checkout
+      uses: actions/checkout@master
+    - name: Initialization environment
+      env:
+        TZ: Asia/Shanghai
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        docker images -q | xargs -r docker rmi -f || true
+        if [ -n "${AGENT_TOOLSDIRECTORY}" ]; then sudo rm -rf "${AGENT_TOOLSDIRECTORY}"; fi
+        sudo rm -rf /usr/share/dotnet /etc/apt/sources.list.d /usr/local/lib/android 2>/dev/null || true
+        # 上一行会删掉 sources.list.d，这里重建，否则后面写 llvm.list 会报目录不存在
+        sudo mkdir -p /etc/apt/sources.list.d
+        sudo -E apt-get -y update
+        sudo -E apt-get -y purge azure-cli ghc* zulu* llvm* firefox google* dotnet* powershell openjdk* mongodb* moby* || true
+        # 原 is.gd 依赖短链已 404，改成显式安装 OpenWrt 编译依赖
+        sudo -E apt-get -y install build-essential autoconf automake libtool pkg-config bison flex \
+          g++ g++-multilib gcc-multilib gawk gettext git libncurses5-dev libssl-dev libelf-dev \
+          libfdt-dev device-tree-compiler python3 python3-distutils python3-pip python3-setuptools \
+          rsync swig zstd unzip zip cpio bc file sharutils || true
+        # hostpkg gn (feeds/helloworld) 需要 clang++；22.04 自带的 clang-14 编不了 gn 的 C++20 ranges 代码
+        # （报错：constraints not satisfied for alias template 'sentinel_t'），改用 clang-18
+        if ! command -v clang-18 >/dev/null 2>&1; then
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo -E apt-get -y update || true
+          sudo -E apt-get -y install clang-18 lld-18
+        fi
+        sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+        sudo ln -sf /usr/bin/clang++-18 /usr/local/bin/clang++
+        sudo ln -sf /usr/bin/clang-18 /usr/bin/clang
+        sudo ln -sf /usr/bin/clang++-18 /usr/bin/clang++
+        clang++ --version
+        sudo -E systemctl daemon-reload || true
+        sudo -E apt-get -y autoremove --purge
+        sudo -E apt-get clean
+        sudo timedatectl set-timezone "${TZ}"
+        echo "status=success" >> ${GITHUB_OUTPUT}
+    - name: Clone source code
+      env:
+        REPO_URL: https://github.com/coolsnowwolf/lede
+        REPO_BRANCH: master
+      run: |
+        git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
+    - name: Update feeds
+      working-directory: ./openwrt
+      run: |
+        ./scripts/feeds update -a
+        ./scripts/feeds update helloworld
+    - name: Install feeds
+      working-directory: ./openwrt
+      run: |
+        ./scripts/feeds install -a
+        ./scripts/feeds install -a -f -p helloworld
+    - name: Configuration Customization - Build_x86_64
+      env:
+        CONFIG_FILE: 'x86_64.config'
+      run: |
+        [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
+        chmod +x ./customize.sh && ./customize.sh
         cd openwrt && make defconfig
     - name: Download package
       working-directory: ./openwrt
