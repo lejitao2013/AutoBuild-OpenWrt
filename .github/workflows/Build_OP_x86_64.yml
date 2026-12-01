@@ -76,6 +76,8 @@ jobs:
       working-directory: ./openwrt
       run: |
         echo -e "$(nproc) thread build."
+        # 先串行编译 host 工具链：避免 host cmake 刚装好、dwarves 就并发调用导致 CMAKE_ROOT 找不到
+        make -j1 tools/compile V=s
         make -j$(nproc) V=s
         echo "status=success" >> ${GITHUB_OUTPUT}
     - name : Upload artifact
