@@ -20,7 +20,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 350
     steps:
     - name: Checkout
       uses: actions/checkout@master
@@ -76,7 +76,7 @@ jobs:
       working-directory: ./openwrt
       run: |
         echo -e "$(nproc) thread build."
-        make -j$(nproc) V=s || make -j1 V=s
+        make -j$(nproc) V=s
         echo "status=success" >> ${GITHUB_OUTPUT}
     - name : Upload artifact
       uses: actions/upload-artifact@master
